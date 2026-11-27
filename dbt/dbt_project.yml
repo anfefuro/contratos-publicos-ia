@@ -1,0 +1,13 @@
+name: contratos_publicos
+version: "0.1.0"
+profile: contratos_publicos
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+models:
+  contratos_publicos:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

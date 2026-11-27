@@ -1,0 +1,8 @@
+# Base local. La ruta es relativa a la carpeta dbt/, desde donde se ejecutan los comandos.
+contratos_publicos:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: ../data/warehouse.duckdb
+      threads: 4

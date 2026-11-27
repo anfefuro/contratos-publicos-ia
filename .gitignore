@@ -1,0 +1,15 @@
+# Entorno local
+.venv/
+.env
+.DS_Store
+
+# Datos: se descargan con el pipeline, nunca se versionan
+data/
+*.duckdb
+*.duckdb.wal
+
+# Artefactos de dbt
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+dbt/.user.yml
