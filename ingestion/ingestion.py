@@ -3,7 +3,7 @@
     y los guarda como un snapshot en Parquet.
 
     Uso:
-        python ingestion/ingestion.py
+        python ingestion/ingestion.py [--year YYYY]
 
     Salida:
         data/raw/contratos/anio=<YYYY>/fecha_extraccion=<YYYY-MM-DD>/contratos.parquet
@@ -27,6 +27,8 @@
 import os
 import time
 import requests
+import argparse
+import datetime
 import pandas as pd
 from pathlib import Path
 from requests.adapters import HTTPAdapter
@@ -140,16 +142,20 @@ def save_snapshot(df, folder):
 
 def main():
     
+    parser = argparse.ArgumentParser(description="Descarga los contratos de salud de un año desde SECOP II (datos.gov.co, dataset jbjy-vk9h)")
+    parser.add_argument("--year", type=int, default=datetime.date.today().year, help="Año a descargar")
+    args = parser.parse_args()
+
+    year = args.year
     TODAY = pd.Timestamp.now().strftime("%Y-%m-%d")
-    YEAR = 2024
     WHERE = f"""                                               
         sector='Salud y Protección Social'
-        AND fecha_de_firma >= '{YEAR}-01-01T00:00:00'
-        AND fecha_de_firma <'{YEAR+1}-01-01T00:00:00'
+        AND fecha_de_firma >= '{year}-01-01T00:00:00'
+        AND fecha_de_firma <'{year+1}-01-01T00:00:00'
         """
 
     PROJECT_DIR = Path(__file__).resolve().parent.parent                                                    # directorio del proyecto
-    folder = PROJECT_DIR / "data" / "raw" / "contratos" / f"anio={YEAR}" / f"fecha_extraccion={TODAY}"      # directorio de extracción
+    folder = PROJECT_DIR / "data" / "raw" / "contratos" / f"anio={year}" / f"fecha_extraccion={TODAY}"      # directorio de extracción
     
     session = build_session()
     df = fetch_all(session, WHERE)
