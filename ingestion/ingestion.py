@@ -12,16 +12,15 @@
     Cómo funciona:
         El objetivo de este Script es hacer solicitudes a la base del SECOP sobre datos de Contratos de Salud en determinado año.
         
-        Estas solicitudes se ejecutan de a 1000 registros, por lineaminetos de la API, paramos cuando la solicitud reciba menos de 1000 registros
-        esto significa que es la ultima pagina. Una primera solicitud (query) nos dice cuantos registros deberiamos esperar y al final validamos que
+        Se piden páginas de 1000 registros (valor elegido; la API acepta más). Si una página falla, solo se repite esa página. Paramos cuando la solicitud reciba menos de 1000 registros
+        Esto significa que es la última página. Una primera solicitud (query) nos dice cuantos registros deberíamos esperar y al final validamos que
         sí tengamos esa cantidad de registros, si no los tenemos se notifica, pero aun así se cargan.
 
-        Hay una serie de configuraciones para reintentar las solicitudes, unas son las propias de request que se configuran con Session,
-        otras son configuradas a mano e imitan a las primeras, para en caso de recibir errores no romper todo el proceso, esto porque no es
-        un proceso de extracción tan rapido, vale la pena intentar que no falle si se puede.
+        Las solicitudes tienen dos niveles de reintento para que un error temporal no tumbe una descarga de varios minutos (ver build_session y fetch_page).
 
-        Al final las paginas descargas terminan en un Dataframe que se extrae como un archivo tipo parquet y se almacena en una carpeta que más
-        adelante sera el insumo para dbt.
+        Al final las paginas descargadas terminan en un Dataframe que se extrae como un archivo tipo parquet y se almacena en una carpeta que más
+        adelante será el insumo para dbt.
+
 """
 
 import os
@@ -38,7 +37,6 @@ def build_session() -> requests.Session:
     """
     Configura una sesión de requests con retries.
     """
-    ## Configurar retries dentro de request
     retry = Retry(
         total=3,                                                # hasta 3 reintentos por petición
         backoff_factor=2,                                       # espera creciente entre intentos
@@ -51,23 +49,27 @@ def build_session() -> requests.Session:
 
 def fetch_page(session, params) -> list[dict]:
     """
-    Para cada solicitud en caso de error, se reintenta 5 veces, cada intento con una espera creciente entre intentos.
-    Si todos los intentos fallan, se rinde: el error se propaga.
+    Hace una solicitud con hasta MAX_ATTEMPTS intentos y espera creciente entre ellos.
+    Si todos fallan, el error se propaga.
+
+    Retry (en build_session) reintenta antes de recibir la respuesta: conexión o códigos 429/5xx.
+    Este ciclo cubre lo que Retry no ve: cortes a mitad de la lectura del cuerpo
+    (ChunkedEncodingError, como el que pasó en la página 135).
     """
     MAX_ATTEMPTS = 5
-    URL = "https://www.datos.gov.co/resource/jbjy-vk9h.json"    # URL de la API
+    URL = "https://www.datos.gov.co/resource/jbjy-vk9h.json"
     
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             response = session.get(URL, params=params, timeout=60)
             response.raise_for_status()
-            return response.json()          # aquí se lee el cuerpo completo
+            return response.json()
         except (requests.exceptions.ChunkedEncodingError,
                 requests.exceptions.ConnectionError,
                 requests.exceptions.Timeout) as error:
             if attempt == MAX_ATTEMPTS:
-                raise                       # se rinde: el error se propaga
-            wait = 2 ** attempt             # 2, 4, 8, 16 segundos
+                raise
+            wait = 2 ** attempt                                                                 # 2, 4, 8, 16 segundos
             print(f"Intento {attempt} falló ({type(error).__name__}). Reintento en {wait}s")
             time.sleep(wait)
 
@@ -89,12 +91,12 @@ def fetch_all(session, where) -> pd.DataFrame:
     while True:
 
         # Mientras haya 1000 registros por iteración, se obtienen y se agregan a la base de datos.
-        # Cuando haya menos de 1000, significa que es la ultima pagina, se agregan los registros y termina el ciclo.
+        # Cuando haya menos de 1000, significa que es la última página, se agregan los registros y termina el ciclo.
 
         params = {
             "$where": where,
-            "$order": ":id",                                # ordenar por id (este id no viene de los datos del SECOP, es un id de la API)
-            "$offset": offset,                              # inicio de la página
+            "$order": ":id",                                # sin un orden fijo, la API no garantiza que el offset devuelva páginas consecutivas: se repetirían o saltarían filas
+            "$offset": offset,                              # inicio de la página, actualiza su valor de 1000 en 1000 en cada iteración
             "$limit": PAGE_SIZE,                            # obtener 1000 registros por iteración
         }
 
@@ -102,31 +104,25 @@ def fetch_all(session, where) -> pd.DataFrame:
         records_in_page = len(page)                         # cantidad de registros en la página
 
         if page:
-            """
-            Si hay registros en la página
-            """
-            base.append(pd.DataFrame(page))                 # el DataFrame se agrega a un listado de DataFrames
-            total_records += records_in_page                # actualizar cantidad total de registros cargados
-            print(f"{total_records} Registros cargados")    # imprimir cantidad de registros cargados
+            base.append(pd.DataFrame(page))
+            total_records += records_in_page
+            print(f"{total_records} Registros cargados")
         
         if records_in_page < PAGE_SIZE:
             break
 
-        offset += PAGE_SIZE                                 # se actualiza para arrancar desde ahí en la siguiente iteración
+        offset += PAGE_SIZE
 
     if total_records != validation_records:
-        # Si la cantidad total de registros cargados no coincide con la cantidad de registros en la base de datos:
-        #     Se notifica más no se rompe el proceso.
         print(f"Aviso: Se esperaban {validation_records} registros, pero se cargaron {total_records} registros")
 
     if base:
-        # Si hay registros en la lista de DataFrames:
-        concat_base = pd.concat(base, ignore_index=True)                    # concatenar todos los DataFrames (paginas) en uno solo
+        concat_base = pd.concat(base, ignore_index=True)
 
         concat_base["urlproceso"] = concat_base["urlproceso"].apply(
             lambda x: x.get("url") if isinstance(x, dict) else None
-        )                                                                   # para la columna urlproceso, extraer la url si es un diccionario, sino None
-        return concat_base.astype("string")                                 # convertir todos los datos a strings
+        )                                                                   # la API entrega urlproceso como objeto {"url": ...}; nos quedamos solo con el texto para que la columna sea plana como las demás
+        return concat_base.astype("string")                                 # Los datos se convierten a strings para que los nulos se mantengan nulos
 
 def save_snapshot(df, folder):
     
